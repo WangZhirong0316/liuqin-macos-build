@@ -1,0 +1,230 @@
+name: Verify and prepare macOS system volumes
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: liuqin-root
+  cancel-in-progress: false
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+  UNIXNU_IPSW_JOBS: 16
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  volumes:
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - name: Set the public encryption recipient
+        run: |
+          cat > recipient.pem <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIID8DCCAligAwIBAgIUNvGe4AMiVtiPGrBrMJtM2mHnb24wDQYJKoZIhvcNAQEL
+          BQAwITEfMB0GA1UEAwwWbGl1cWluLWJ1aWxkLXJlY2lwaWVudDAeFw0yNjEyMTkx
+          NDMyMDdaFw0yODA1MDIxNDMyMDdaMCExHzAdBgNVBAMMFmxpdXFpbi1idWlsZC1y
+          ZWNpcGllbnQwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQDLVEsA0Is7
+          M9yF4g37P/Wti/0cLW/PDOI+umQVeu+Fut4cxr7ytqc+gfX0bllszcpaDgl65QAw
+          nJMFDe3TTSRf/1Mpqfz8TmRCt6dAAtHgKVqS6ROxZCUrkHuqx0duJ6eIpMgjawgk
+          5Tlc3pdrOA/uVQSl9mPuoID3GaBo+TOvFouLLYBtmT5oADQ6JQ5w5ZqZANY3hlaJ
+          HbLtxE0e1o6zWuLtaXXql5XcD8/l9rU26HPuFliLGYFYHa9VtLUQoR3wzhtkyfqw
+          D22jIWFHOd2Fmh0ngfMxbJLqN70QVWJelIa79cPssiXDew0doRnePZvGecFY6JXe
+          bmrQiLpIBVHuHcCK3IlVETXsuNdijZ+/n9tPCLKbwossjGsf4WYoNo4FejAyETNI
+          fKMnOgGenSsDFYLzR5agrTnwIPNABxo+PSSxRiyLT5CLBlebJCvyQaPRguy9ad/S
+          FEiSvW79bDpijHOVL7VJIUioEn641dG5CsQIq07QGN/b/CQqOcisYi8CAwEAAaMg
+          MB4wDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCBSAwDQYJKoZIhvcNAQELBQAD
+          ggGBABjvO18GZOyOskzifuJuF5n9/TDUmLljRIhrq9wjRbJyOFwRI9RkpB2xhNO/
+          lqBptonMLuiTCW1RMQApI7ODl+NzS922kH8g5euX0YTn+Qg8dMHCtcbkXilBNWA+
+          vJ/a/tryLnUKW00VhQ/q77uV/9lEHE/nK2TwVD3PyaAsaJkItsEHdd/OkCuH61cl
+          gyqiGOVjg7uBaRJ219mbVIIgiA3GptMz09b5Ggo53cyFc/L8XRD0qKEo5S0ob+cV
+          SoZW7IJGVD1bLhU2kE4gct88tmoo0RnZErb5E5SV105g3zaUBZtyj4fozZObKvyJ
+          ci00o/OkBvUtQPINt8XghogxVoC8v4423pMhn5IP2rQ1Jf2MqpWW9KMZ2s/X17r1
+          pcBuBtDM9/Pv68KmO3VNKAceK2tkjCUke85aricAnJUAc9a5AKeIhya7pzkP7VPD
+          8ATSoEcO1U8dGrsnmPlB5v4jiV5QfLPC0z1MiFxkfA4Sqn8HZhjoy3Auvubptkna
+          3u+1VQ==
+          -----END CERTIFICATE-----
+          CERT
+          openssl x509 -in recipient.pem -noout -subject -fingerprint -sha256
+
+      - name: Check out UniXNU-liuqin (device repo)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ASGPIPO/UniXNU-liuqin-ipados27
+          ref: 951291c447e36bce3466ab852a4110fec68d379e
+          path: device
+          persist-credentials: false
+
+      - name: Check out UniXNU/UniXNU
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: UniXNU/UniXNU
+          ref: 8542980d02b4d2cc5c32ee3542de1760b2562aac
+          path: UniXNU
+          persist-credentials: false
+
+      - name: Apply device-side UniXNU patches (v4 initrd FAT scanner & nm fix)
+        working-directory: UniXNU
+        run: |
+          shopt -s nullglob
+          for patch in ../device/patches/unixnu/*.patch; do
+            echo "Applying $(basename "$patch")"
+            git apply "$patch"
+          done
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Select the 26C5035r macOS profile
+        working-directory: UniXNU
+        run: |
+          df -h .
+          sw_vers
+          test -x /usr/bin/aea
+          brew install openssl@3 blacktop/tap/ipsw dtc
+          ./unixnu defconfig liuqin_macos27_defconfig -D ../device
+          ./unixnu build userdata --dry-run -D ../device
+      - name: Build the upstream SHNGROOT image from Apple system volumes
+        working-directory: UniXNU
+        run: |
+          ./unixnu build userdata -D ../device
+          df -h .
+      - name: Check the three disk hashes and encrypt for transfer
+        id: verify
+        working-directory: UniXNU
+        run: |
+          export CMS="$(brew --prefix openssl@3)/bin/openssl"
+          python3 - <<'PY'
+          from pathlib import Path
+          import gzip, hashlib, json, os, struct, subprocess, tomllib
+          root=Path("out/liuqin/macos-27.3-26C5035r/liuqin_macos27/userdata")
+          image=root/"userdata-root.img"
+          meta=json.loads((root/"userdata-root.json").read_text())
+          profile=tomllib.loads(Path("profiles/os/macos-27.3-26C5035r/profile.toml").read_text())
+          assert profile["ipsw"]["build"]=="26C5035r"
+          rows=meta["windows"]
+          assert [item["name"] for item in rows]==["OS","SystemOS","App"]
+          assert meta["objects"]==[] and image.stat().st_size==meta["image_bytes"]
+          with image.open("rb") as f:
+              header=f.read(4096)
+          assert header[:8]==b"SHNGROOT" and hashlib.sha256(header[:4064]).digest()==header[4064:]
+          assert struct.unpack_from("<IIQ",header,8)==(1,3,image.stat().st_size)
+          for i,row in enumerate(rows):
+              want=profile["root"][row["name"].lower()+"_image_sha256"]
+              print(row["name"],row["size"],row["sha256"],flush=True)
+              assert row["sha256"]==want, "Profile and actual volume disagree"
+              nm,off,size,block,flag,digest=struct.unpack_from("<32sQQII32s",header,24+i*128)
+              assert (nm.rstrip(b"\0").decode(),off,size,block,flag,digest.hex())==(row["name"],row["offset"],row["size"],512,1,want)
+          total=image.stat().st_size
+          assert 0<total<=32*(1<<30)
+          print("Verified image",total,meta["image_sha256"],flush=True)
+          # Each part is independently compressed and encrypted. Only .cms is exported.
+          out=Path(os.environ["RUNNER_TEMP"])/"volumes"
+          out.mkdir()
+          def path_for(i):
+              folder=out/str(i//4)
+              folder.mkdir(exist_ok=True)
+              return folder/f"part-{i:02}.gz.cms"
+          def start(dest):
+              return subprocess.Popen([os.environ["CMS"],"cms","-encrypt","-aes256","-binary","-stream","-outform","DER","-out",str(dest),"../recipient.pem"],stdin=subprocess.PIPE)
+          index=0
+          checksum=hashlib.sha256()
+          with image.open("rb") as src:
+              while src.tell()<total:
+                  output=path_for(index)
+                  p=start(output)
+                  with p.stdin as pipe, gzip.GzipFile(fileobj=pipe,mode="wb",compresslevel=1,mtime=0) as gz:
+                      for n in range(128):
+                          data=src.read(8<<20)
+                          if not data:break
+                          checksum.update(data)
+                          gz.write(data)
+                  if p.wait():raise RuntimeError("Encryption failed")
+                  print(output.name,output.stat().st_size,flush=True)
+                  index+=1
+          assert checksum.hexdigest()==meta["image_sha256"]
+          record={k:meta[k] for k in ("image_sha256","image_bytes","manifest_sha256","windows")}
+          record.update(parts=index,build=profile["ipsw"]["build"],hardware_tested=False)
+          p=start(out/"0"/"metadata.json.cms")
+          p.communicate(json.dumps(record,indent=2).encode())
+          if p.returncode:raise RuntimeError("Report encryption failed")
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("groups="+str((index+3)//4),file=f)
+          PY
+          df -h .
+      - name: Upload sealed volume group 0
+        if: fromJSON(steps.verify.outputs.groups) > 0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: liuqin-root-0
+          path: ${{ runner.temp }}/volumes/0/*.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload sealed volume group 1
+        if: fromJSON(steps.verify.outputs.groups) > 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: liuqin-root-1
+          path: ${{ runner.temp }}/volumes/1/*.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload sealed volume group 2
+        if: fromJSON(steps.verify.outputs.groups) > 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: liuqin-root-2
+          path: ${{ runner.temp }}/volumes/2/*.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload sealed volume group 3
+        if: fromJSON(steps.verify.outputs.groups) > 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: liuqin-root-3
+          path: ${{ runner.temp }}/volumes/3/*.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload sealed volume group 4
+        if: fromJSON(steps.verify.outputs.groups) > 4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: liuqin-root-4
+          path: ${{ runner.temp }}/volumes/4/*.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload sealed volume group 5
+        if: fromJSON(steps.verify.outputs.groups) > 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: liuqin-root-5
+          path: ${{ runner.temp }}/volumes/5/*.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload sealed volume group 6
+        if: fromJSON(steps.verify.outputs.groups) > 6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: liuqin-root-6
+          path: ${{ runner.temp }}/volumes/6/*.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload sealed volume group 7
+        if: fromJSON(steps.verify.outputs.groups) > 7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: liuqin-root-7
+          path: ${{ runner.temp }}/volumes/7/*.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
